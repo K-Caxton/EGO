@@ -1,4 +1,5 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
+from postgrest.exceptions import APIError
 
 
 def _to_date(val) -> date | None:
@@ -52,47 +53,50 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
     # =========================================================
     # 1. AUDIT FITNESS CADENCE (e.g., 2-on / 1-off)
     # =========================================================
-    proto_res = supabase.table("fitness_protocols").select("*").eq("user_id", user_id).execute()
-    if proto_res.data:
+    try:
+        proto_res = supabase.table("fitness_protocols").select("*").eq("user_id", user_id).execute()
+    except APIError:
+        proto_res = None
+
+    if proto_res and proto_res.data:
         proto = proto_res.data[0]
         proto_name = proto.get("protocol_name", "Chest & Abs Standard")
         days_on = int(proto.get("workout_days_on", 2))
         days_off = int(proto.get("rest_days_off", 1))
 
-        w_logs = (
-            supabase.table("workout_logs")
-            .select("workout_date, created_at")
-            .eq("user_id", user_id)
-            .order("workout_date", desc=False)
-            .execute()
-            .data
-            or []
-        )
+        try:
+            w_logs = (
+                supabase.table("workout_logs")
+                .select("workout_date, created_at")
+                .eq("user_id", user_id)
+                .order("workout_date", desc=False)
+                .execute()
+                .data
+                or []
+            )
+        except APIError:
+            w_logs = []
 
         if w_logs:
             logged_dates = sorted({_to_date(r["workout_date"]) for r in w_logs if r.get("workout_date")})
             first_dt = logged_dates[0]
             logged_set = set(logged_dates)
 
-            # Simulate cadence day-by-day from first workout up to yesterday
             consecutive_on = 0
             mandatory_rest_left = 0
             cursor = first_dt
 
             while cursor < today:
                 if mandatory_rest_left > 0:
-                    # Scheduled rest day — no workout expected
                     mandatory_rest_left -= 1
                     consecutive_on = 0
                 else:
-                    # Workout day expected
                     if cursor in logged_set:
                         consecutive_on += 1
                         if consecutive_on >= days_on and days_off > 0:
                             mandatory_rest_left = days_off
                             consecutive_on = 0
                     else:
-                        # Skipped scheduled workout day!
                         due_iso = cursor.isoformat()
                         title = f"{proto_name} (Scheduled Session Missed)"
                         already_logged = any(
@@ -115,7 +119,6 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
                             breaches_added += 1
                             mutated = True
 
-                        # Advance cadence cleanly after a missed workout day
                         consecutive_on += 1
                         if consecutive_on >= days_on and days_off > 0:
                             mandatory_rest_left = days_off
@@ -126,10 +129,12 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
     # =========================================================
     # 2. AUDIT SKILLS & DEVELOPMENT DAILY DRILLS
     # =========================================================
-    skills = supabase.table("user_skills").select("*").eq("user_id", user_id).execute().data or []
-    s_logs = supabase.table("skill_practice_logs").select("*").eq("user_id", user_id).execute().data or []
+    try:
+        skills = supabase.table("user_skills").select("*").eq("user_id", user_id).execute().data or []
+        s_logs = supabase.table("skill_practice_logs").select("*").eq("user_id", user_id).execute().data or []
+    except APIError:
+        skills, s_logs = [], []
 
-    # Map (skill_id, date) -> total minutes logged
     skill_day_mins: dict[tuple[str, date], int] = {}
     for row in s_logs:
         d = _to_date(row.get("practice_date") or row.get("created_at"))
@@ -184,15 +189,18 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
     # =========================================================
     # 3. AUDIT UNIVERSAL RECURRING ROUTINES (ALL DEPARTMENTS)
     # =========================================================
-    routines = (
-        supabase.table("recurring_routines")
-        .select("*")
-        .eq("user_id", user_id)
-        .eq("is_active", True)
-        .execute()
-        .data
-        or []
-    )
+    try:
+        routines = (
+            supabase.table("recurring_routines")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("is_active", True)
+            .execute()
+            .data
+            or []
+        )
+    except APIError:
+        routines = []
 
     for rt in routines:
         rt_id = str(rt["id"])
@@ -208,7 +216,6 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
                 due_iso = cursor.isoformat()
                 if ("ROUTINE", rt_id, due_iso) not in existing_keys:
                     if cursor < today:
-                        # Missed past scheduled routine occurrence -> DISHONOURED
                         supabase.table("commitments").insert(
                             {
                                 "user_id": user_id,
@@ -224,7 +231,6 @@ def run_routine_auditor(supabase, user_id: str, profile: dict, existing_commitme
                         breaches_added += 1
                         mutated = True
                     else:
-                        # Today's scheduled routine occurrence -> spawn active PENDING commitment
                         supabase.table("commitments").insert(
                             {
                                 "user_id": user_id,
