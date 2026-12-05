@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
+import time
 import extra_streamlit_components as stx
 import streamlit as st
 from core.database import get_supabase_client
 
-SESSION_TIMEOUT_HOURS = 0.25
+SESSION_TIMEOUT_HOURS = 0.25  # 15 minutes
 
 
 def _get_cookie_manager():
@@ -15,29 +16,39 @@ def clear_auth_session():
     cookies = _get_cookie_manager()
     for name in ("ego_access_token", "ego_refresh_token"):
         try:
-            cookies.delete(name)
+            cookies.delete(name, key=f"del_{name}")
         except Exception:
             pass
     st.session_state.user = None
+    st.session_state.pop("_auth_cookie_pending", None)
 
 
 def render_auth_gate():
     """
     Persistent authentication gate:
     1. Checks active st.session_state.user first (instant).
-    2. Restores session from a 12-hour browser cookie on page reload or quick return.
-    3. Renders Sign In / Sign Up tabs if expired (>12h) or explicitly signed out.
+    2. Waits for CookieManager frontend hydration on page reload so cookies aren't read as None prematurely.
+    3. Restores session from browser cookies and rotates refreshed tokens cleanly.
     """
     supabase = get_supabase_client()
     cookies = _get_cookie_manager()
+
+    # If cookies were just written on the previous run, allow the browser 1 cycle to commit them before rerunning
+    if st.session_state.pop("_auth_cookie_pending", False):
+        time.sleep(0.15)
+        st.rerun()
 
     # 1. Already active in current memory session
     if st.session_state.get("user") is not None:
         return st.session_state.user
 
-    # 2. Attempt silent restore from browser cookies on reload / quick return
-    access_token = cookies.get("ego_access_token")
-    refresh_token = cookies.get("ego_refresh_token")
+    # 2. Wait for CookieManager to hydrate on initial page reload (get_all() is None before frontend mounts)
+    all_cookies = cookies.get_all()
+    if all_cookies is None:
+        st.stop()
+
+    access_token = all_cookies.get("ego_access_token")
+    refresh_token = all_cookies.get("ego_refresh_token")
 
     if access_token and refresh_token:
         try:
@@ -45,8 +56,18 @@ def render_auth_gate():
             if res and res.user and res.session:
                 st.session_state.user = res.user
                 expires = datetime.now(timezone.utc) + timedelta(hours=SESSION_TIMEOUT_HOURS)
-                cookies.set("ego_access_token", res.session.access_token, expires_at=expires, key="set_acc_refresh")
-                cookies.set("ego_refresh_token", res.session.refresh_token, expires_at=expires, key="set_ref_refresh")
+                cookies.set(
+                    "ego_access_token",
+                    res.session.access_token,
+                    expires_at=expires,
+                    key="set_acc_refresh",
+                )
+                cookies.set(
+                    "ego_refresh_token",
+                    res.session.refresh_token,
+                    expires_at=expires,
+                    key="set_ref_refresh",
+                )
                 return res.user
         except Exception:
             clear_auth_session()
@@ -72,7 +93,8 @@ def render_auth_gate():
             with st.form("ego_login_form"):
                 email = st.text_input("Email", placeholder="you@example.com")
                 password = st.text_input("Password", type="password", placeholder="••••••••")
-                remember = st.checkbox(f"Keep me signed in for {SESSION_TIMEOUT_HOURS} hours", value=True)
+                mins = int(SESSION_TIMEOUT_HOURS * 60)
+                remember = st.checkbox(f"Keep me signed in for {mins} minutes", value=True)
 
                 if st.form_submit_button("ENTER COMMAND CENTER", width="stretch"):
                     if not email.strip() or not password:
@@ -98,7 +120,9 @@ def render_auth_gate():
                                         expires_at=expires,
                                         key="set_ref_login",
                                     )
-                                st.rerun()
+                                    st.session_state["_auth_cookie_pending"] = True
+                                else:
+                                    st.rerun()
                         except Exception as exc:
                             st.error(f"Sign-in failed: {exc}")
 
@@ -159,7 +183,7 @@ def render_auth_gate():
                                         expires_at=expires,
                                         key="set_ref_reg",
                                     )
-                                    st.rerun()
+                                    st.session_state["_auth_cookie_pending"] = True
                                 else:
                                     st.success("Account created! Check your email to confirm, then sign in.")
                         except Exception as exc:

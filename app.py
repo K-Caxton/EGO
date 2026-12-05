@@ -1,6 +1,7 @@
 from datetime import date as dt_date, datetime, timedelta, timezone
 from pathlib import Path
 import pandas as pd
+from postgrest.exceptions import APIError
 import streamlit as st
 
 from components.branding import render_branding, render_page_heading
@@ -469,29 +470,36 @@ elif page == "Departments":
             st.write("")
             st.write("")
             if st.form_submit_button("ENFORCE", width="stretch") and rt_title.strip():
-                supabase.table("recurring_routines").insert(
-                    {
-                        "user_id": user.id,
-                        "department_name": rt_dept,
-                        "title": rt_title.strip(),
-                        "cadence_type": rt_cadence,
-                        "interval_days": int(rt_interval),
-                        "start_date": dt_date.today().isoformat(),
-                        "is_active": True,
-                    }
-                ).execute()
-                st.rerun()
+                try:
+                    supabase.table("recurring_routines").insert(
+                        {
+                            "user_id": user.id,
+                            "department_name": rt_dept,
+                            "title": rt_title.strip(),
+                            "cadence_type": rt_cadence,
+                            "interval_days": int(rt_interval),
+                            "start_date": dt_date.today().isoformat(),
+                            "is_active": True,
+                        }
+                    ).execute()
+                    st.rerun()
+                except APIError:
+                    st.error("Database migration pending: run the `recurring_routines` SQL script in Supabase first.")
 
-    active_routines = (
-        supabase.table("recurring_routines")
-        .select("*")
-        .eq("user_id", user.id)
-        .eq("is_active", True)
-        .order("created_at", desc=True)
-        .execute()
-        .data
-        or []
-    )
+    try:
+        active_routines = (
+            supabase.table("recurring_routines")
+            .select("*")
+            .eq("user_id", user.id)
+            .eq("is_active", True)
+            .order("created_at", desc=True)
+            .execute()
+            .data
+            or []
+        )
+    except APIError:
+        st.warning("Database migration pending: run the `recurring_routines` SQL script in Supabase to enable recurring routines.")
+        active_routines = []
 
     if not active_routines:
         st.info("No recurring routines active yet. Lock in a daily, weekday, weekly, or custom-interval routine above.")
@@ -536,8 +544,11 @@ elif page == "Departments":
                     )
             with rc3:
                 if st.button("RETIRE", key=f"ret_rt_{rt_id}", help="Stop future occurrences (past history stays locked)", width="stretch"):
-                    supabase.table("recurring_routines").update({"is_active": False}).eq("id", rt_id).execute()
-                    st.rerun()
+                    try:
+                        supabase.table("recurring_routines").update({"is_active": False}).eq("id", rt_id).execute()
+                        st.rerun()
+                    except APIError:
+                        st.error("Could not update routine — verify `recurring_routines` table exists in Supabase.")
 
 # =========================================================
 # PAGE 3: LIVE LEADERBOARDS (Friends / National / Global)
