@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from components.branding import render_branding, render_page_heading
+from core.auditor import run_routine_auditor
 from core.authentication import clear_auth_session, render_auth_gate
 from core.database import get_supabase_client
 from core.ranking import (
@@ -34,34 +35,47 @@ user = render_auth_gate()
 supabase = get_supabase_client()
 
 # --- FETCH USER PROFILE, DEPARTMENTS & COMMITMENTS ---
-profile_res = supabase.table("profiles").select("*").eq("id", user.id).single().execute()
-profile = profile_res.data
-
+profile = supabase.table("profiles").select("*").eq("id", user.id).single().execute().data
 depts_res = supabase.table("departments").select("*").eq("user_id", user.id).order("created_at").execute()
 departments = [row["name"] for row in depts_res.data] or ["Personal"]
 
-comms_res = supabase.table("commitments").select("*").eq("user_id", user.id).order("created_at", desc=True).execute()
-commitments = comms_res.data
+commitments = (
+    supabase.table("commitments")
+    .select("*")
+    .eq("user_id", user.id)
+    .order("created_at", desc=True)
+    .execute()
+    .data
+    or []
+)
+
+# --- RUN UNIVERSAL ROUTINE & CADENCE AUDITOR ON LOAD ---
+if run_routine_auditor(supabase, user.id, profile, commitments):
+    profile = supabase.table("profiles").select("*").eq("id", user.id).single().execute().data
+    commitments = (
+        supabase.table("commitments")
+        .select("*")
+        .eq("user_id", user.id)
+        .order("created_at", desc=True)
+        .execute()
+        .data
+        or []
+    )
 
 # --- COMPUTE & SYNC LIVE EGO SCORE + UNCAPPED SSS RANK (HARD FLOOR = 0.0) ---
 total_tasks = len(commitments)
 completed_tasks = sum(1 for c in commitments if c["is_done"])
 
-# Fractional credit: full tasks = 1.0, partial tasks = completion_ratio (e.g., 0.50)
 weighted_completed = sum(
     1.0 if c["is_done"] else float(c.get("completion_ratio") or 0.0)
     for c in commitments
 )
 fulfilment = (weighted_completed / total_tasks * 100) if total_tasks > 0 else 0.0
 
-# 1. Consistency: scales with streak_days (30-day streak = 100%)
 streak = profile.get("streak_days", 0)
 real_consistency = min(100.0, (streak / 30.0) * 100.0)
-
-# 2. Goal Progress: credits full completions + fractional partial effort
 real_goal_progress = min(100.0, (weighted_completed / 25.0) * 100.0)
 
-# 3. Improvement / Breadth: rewards active execution across multiple departments
 active_depts = len(
     {
         c["department_name"]
@@ -81,25 +95,20 @@ current_metrics = EgoMetrics(
     hard_standards_done=completed_tasks,
 )
 
-# Apply Fitness partial effort credit / overdue penalties
 fit_perf = compute_fitness_performance(commitments)
 
-# Apply Academics cumulative hours, grade targets, and early/late deadline modifier
 acad_units = supabase.table("academic_units").select("*").eq("user_id", user.id).execute().data or []
 acad_tasks = supabase.table("academic_tasks").select("*").eq("user_id", user.id).execute().data or []
 acad_logs = supabase.table("study_logs").select("*").eq("user_id", user.id).execute().data or []
 acad_perf = compute_academic_performance(acad_units, acad_tasks, acad_logs)
 
-# Apply Skills & Development practice surplus/deficit, shipped artifacts & daily drills
 user_skills = supabase.table("user_skills").select("*").eq("user_id", user.id).execute().data or []
 skill_logs = supabase.table("skill_practice_logs").select("*").eq("user_id", user.id).execute().data or []
 skill_artifacts = supabase.table("skill_artifacts").select("*").eq("user_id", user.id).execute().data or []
 skills_perf = compute_skills_performance(user_skills, skill_logs, skill_artifacts)
 
-# Deduct accumulated retraction penalties (clamped cleanly at 0.0 floor)
 retraction_penalty = float(profile.get("penalty_points") or 0.0)
 
-# Hard 0.0 Floor: any excess negative points beyond 0.0 are disregarded
 raw_total = (
     calculate_ego_score(current_metrics)
     + fit_perf["net_modifier"]
@@ -111,7 +120,6 @@ monthly_score = round(max(0.0, raw_total), 2)
 monthly_rank, rank_desc = get_rank_from_score(monthly_score)
 next_rank, pts_needed = get_next_rank_info(monthly_score)
 
-# Keep All-Time Prestige equal to highest achieved tier
 rank_order = ["E", "D", "C", "B", "A", "S", "SS", "SSS"]
 current_all_time = profile.get("all_time_rank", "E")
 best_all_time = (
@@ -120,7 +128,6 @@ best_all_time = (
     else current_all_time
 )
 
-# Sync live score & rank back to Supabase if changed
 if (
     float(profile.get("monthly_score", 0.0)) != monthly_score
     or profile.get("monthly_rank") != monthly_rank
@@ -256,7 +263,7 @@ if page == "Command Center":
     st.write("")
     st.subheader("ACTIVE COMMITMENTS")
     st.caption(
-        "Immutable audit ledger across all departments. Completed, dishonoured, and overdue records cannot be deleted; abandoning an active commitment before its due date incurs a -1.0 PT penalty."
+        "Immutable audit ledger across all departments. Skipped scheduled routines auto-log as DISHONOURED (-1.0 PT & streak reset). Honoured, dishonoured, and overdue records are permanently locked."
     )
 
     with st.form("new_commitment_form", clear_on_submit=True):
@@ -266,7 +273,7 @@ if page == "Command Center":
         with c_col2:
             new_title = st.text_input(
                 "Commitment / Standard",
-                placeholder="Define a non-negotiable commitment...",
+                placeholder="Define a non-negotiable one-off commitment...",
             )
         with c_col3:
             due_choice = st.date_input("Due Date", value=dt_date.today())
@@ -287,7 +294,7 @@ if page == "Command Center":
                 st.rerun()
 
     if not commitments:
-        st.info("No standards locked in yet. Add a commitment above or schedule deliverables inside Fitness, Academics, or Skills & Development.")
+        st.info("No standards locked in yet. Add a one-off commitment above, schedule recurring routines in Departments, or log inside Fitness, Academics, and Skills.")
     else:
         today_dt = dt_date.today()
         now_utc = datetime.now(timezone.utc)
@@ -299,11 +306,11 @@ if page == "Command Center":
             failure_reason = (item.get("failure_reason") or "").strip()
             ratio = float(item.get("completion_ratio") or 0.0)
             is_dishonoured = (not item["is_done"]) and (is_overdue or bool(failure_reason))
+            is_routine_item = bool(item.get("routine_id"))
 
-            # 15-minute typo grace window applies only to unstarted manual commitments
             created_raw = item.get("created_at")
             within_grace = False
-            if created_raw and not item["is_done"] and not is_dishonoured and ratio == 0.0:
+            if created_raw and not item["is_done"] and not is_dishonoured and ratio == 0.0 and not is_routine_item:
                 created_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
                 if created_dt.tzinfo is None:
                     created_dt = created_dt.replace(tzinfo=timezone.utc)
@@ -316,10 +323,9 @@ if page == "Command Center":
                     value=item["is_done"],
                     key=f"chk_{item['id']}",
                     disabled=True,
-                    help=f"Auto-verified only upon 100% completion in the {dept_name} dashboard.",
+                    help=f"Auto-verified upon completion in {dept_name} or Departments.",
                 )
 
-                # Specific dishonoured breakdown below incomplete or overdue tasks
                 if is_dishonoured:
                     reasons = []
                     if is_overdue:
@@ -358,18 +364,15 @@ if page == "Command Center":
                 )
 
             with c3:
-                # 1. Permanent lock once Honoured, Dishonoured, or Past Due Date
-                if item["is_done"] or is_dishonoured or is_overdue:
+                if item["is_done"] or is_dishonoured or is_overdue or is_routine_item:
                     st.markdown(
                         "<div style='text-align:center; font-size:12px; color:#52525B; padding-top:6px;' title='Immutable audit record — cannot be removed'>🔒</div>",
                         unsafe_allow_html=True,
                     )
-                # 2. Free delete only within 15 mins of creation (typo grace window)
                 elif within_grace:
                     if st.button("✕", key=f"del_{item['id']}", help="Remove within 15-min grace window"):
                         supabase.table("commitments").delete().eq("id", item["id"]).execute()
                         st.rerun()
-                # 3. Prior to due date after grace window: Abandoning marks DISHONOURED + applies -1.0 PT penalty
                 else:
                     if st.button("ABANDON", key=f"abn_{item['id']}", help="Abandon prior to due date (-1.0 PT penalty)"):
                         supabase.table("commitments").update(
@@ -391,12 +394,12 @@ elif page == "Skills & Development":
     render_skills_module(supabase, user, profile)
 
 # =========================================================
-# PAGE 2: DEPARTMENTS
+# PAGE 2: DEPARTMENTS & RECURRING ROUTINES
 # =========================================================
 elif page == "Departments":
     render_page_heading(
         "YOUR LIFE. YOUR DIRECTION.",
-        "Manage your commitments across every area of life.",
+        "Create custom departments and enforce recurring routines across any schedule.",
     )
     st.write("")
 
@@ -406,7 +409,7 @@ elif page == "Departments":
             with d_col1:
                 new_dept = st.text_input(
                     "Department Name",
-                    placeholder="e.g., Trading, Research, Music, Reading...",
+                    placeholder="e.g., Trading, Research, Music, Reading, Finance...",
                 )
             with d_col2:
                 st.write("")
@@ -436,6 +439,105 @@ elif page == "Departments":
                 """,
                 unsafe_allow_html=True,
             )
+
+    st.write("")
+    st.subheader("RECURRING ROUTINES & CADENCE ENFORCEMENT")
+    st.caption(
+        "Any scheduled routine missed on its designated day automatically generates a DISHONOURED record (-1.0 PT & streak reset) on the next load."
+    )
+
+    with st.form("new_routine_form", clear_on_submit=True):
+        r1, r2, r3, r4, r5 = st.columns([1.2, 2.0, 1.2, 0.8, 0.9])
+        with r1:
+            rt_dept = st.selectbox("Department", departments, key="rt_dept")
+        with r2:
+            rt_title = st.text_input("Routine Standard", placeholder="e.g., Journal 1 Page / Review Trades")
+        with r3:
+            rt_cadence = st.selectbox(
+                "Period / Cadence",
+                ["daily", "weekdays", "weekly", "every_n_days"],
+                format_func=lambda x: {
+                    "daily": "Daily",
+                    "weekdays": "Weekdays (Mon–Fri)",
+                    "weekly": "Weekly (Every 7 Days)",
+                    "every_n_days": "Every N Days",
+                }[x],
+            )
+        with r4:
+            rt_interval = st.number_input("N Days", min_value=1, max_value=30, value=2)
+        with r5:
+            st.write("")
+            st.write("")
+            if st.form_submit_button("ENFORCE", width="stretch") and rt_title.strip():
+                supabase.table("recurring_routines").insert(
+                    {
+                        "user_id": user.id,
+                        "department_name": rt_dept,
+                        "title": rt_title.strip(),
+                        "cadence_type": rt_cadence,
+                        "interval_days": int(rt_interval),
+                        "start_date": dt_date.today().isoformat(),
+                        "is_active": True,
+                    }
+                ).execute()
+                st.rerun()
+
+    active_routines = (
+        supabase.table("recurring_routines")
+        .select("*")
+        .eq("user_id", user.id)
+        .eq("is_active", True)
+        .order("created_at", desc=True)
+        .execute()
+        .data
+        or []
+    )
+
+    if not active_routines:
+        st.info("No recurring routines active yet. Lock in a daily, weekday, weekly, or custom-interval routine above.")
+    else:
+        today_iso = dt_date.today().isoformat()
+        for rt in active_routines:
+            rt_id = str(rt["id"])
+            cadence_label = (
+                f"Every {rt['interval_days']} days"
+                if rt["cadence_type"] == "every_n_days"
+                else rt["cadence_type"].replace("_", " ").title()
+            )
+            todays_comm = next(
+                (c for c in commitments if str(c.get("routine_id")) == rt_id and c.get("due_date") == today_iso),
+                None,
+            )
+
+            rc1, rc2, rc3 = st.columns([0.62, 0.22, 0.16])
+            with rc1:
+                st.markdown(
+                    f"**[{rt['department_name'].upper()}] {rt['title']}** · `{cadence_label}` · Started `{rt['start_date']}`"
+                )
+            with rc2:
+                if todays_comm:
+                    if todays_comm["is_done"]:
+                        st.markdown(
+                            "<div style='color:#22C55E; font-weight:800; font-size:12px; padding-top:6px;'>✓ TODAY HONOURED</div>",
+                            unsafe_allow_html=True,
+                        )
+                    else:
+                        if st.button("HONOUR TODAY", key=f"hon_rt_{rt_id}", width="stretch"):
+                            supabase.table("commitments").update(
+                                {"is_done": True, "completion_ratio": 1.0}
+                            ).eq("id", todays_comm["id"]).execute()
+                            new_streak = int(profile.get("streak_days", 0)) + 1
+                            supabase.table("profiles").update({"streak_days": new_streak}).eq("id", user.id).execute()
+                            st.rerun()
+                else:
+                    st.markdown(
+                        "<div style='color:#A1A1AA; font-size:12px; padding-top:6px;'>REST / OFF-CYCLE TODAY</div>",
+                        unsafe_allow_html=True,
+                    )
+            with rc3:
+                if st.button("RETIRE", key=f"ret_rt_{rt_id}", help="Stop future occurrences (past history stays locked)", width="stretch"):
+                    supabase.table("recurring_routines").update({"is_active": False}).eq("id", rt_id).execute()
+                    st.rerun()
 
 # =========================================================
 # PAGE 3: LIVE LEADERBOARDS (Friends / National / Global)
