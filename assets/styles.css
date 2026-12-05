@@ -1,0 +1,248 @@
+
+/* =====================================
+   EGO — GLOBAL DESIGN SYSTEM
+   YOUR STANDARDS. YOUR COMMITMENT.
+===================================== */
+
+:root {
+    --ego-bg: #0B0B0D;
+    --ego-surface: #151518;
+    --ego-surface-light: #202024;
+    --ego-red: #E32636;
+    --ego-red-hover: #FF3B4D;
+    --ego-white: #FFFFFF;
+    --ego-muted: #A1A1AA;
+    --ego-border: #303036;
+}
+
+/* Main application */
+
+.stApp {
+    background: var(--ego-bg);
+    color: var(--ego-white);
+}
+
+[data-testid="stHeader"] {
+    background: transparent;
+}
+
+[data-testid="stSidebar"] {
+    background: #111113;
+    border-right: 1px solid var(--ego-border);
+}
+
+/* Typography */
+
+html, body, [class*="css"] {
+    font-family: "Inter", "Segoe UI", sans-serif;
+}
+
+h1, h2, h3 {
+    color: var(--ego-white) !important;
+    font-weight: 800 !important;
+}
+
+/* EGO BRAND */
+
+.ego-brand {
+    color: var(--ego-red);
+    font-size: 46px;
+    font-weight: 950;
+    letter-spacing: -3px;
+    line-height: 1.1;
+    margin-bottom: 12px;
+}
+
+.ego-statement {
+    color: #E4E4E7;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.8;
+    max-width: 700px;
+}
+
+.ego-tagline {
+    color: var(--ego-red);
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 2px;
+    margin-top: 16px;
+}
+
+.ego-divider {
+    border: none;
+    border-top: 1px solid var(--ego-border);
+    margin: 22px 0;
+}
+
+/* Page headings */
+
+.ego-page-title {
+    font-size: 30px;
+    font-weight: 900;
+    color: var(--ego-white);
+    letter-spacing: -1px;
+}
+
+.ego-page-subtitle {
+    font-size: 14px;
+    color: var(--ego-muted);
+    margin-top: 5px;
+}
+
+/* Cards */
+
+.ego-card {
+    background: var(--ego-surface);
+    border: 1px solid var(--ego-border);
+    border-radius: 14px;
+    padding: 22px;
+    margin-bottom: 14px;
+}
+
+.ego-card-accent {
+    border-left: 4px solid var(--ego-red);
+}
+
+.ego-number {
+    color: var(--ego-red);
+    font-size: 32px;
+    font-weight: 900;
+}
+
+/* Buttons */
+
+.stButton > button {
+    background: var(--ego-red);
+    color: white;
+    border: 1px solid var(--ego-red);
+    border-radius: 9px;
+    font-weight: 800;
+    transition: 0.2s ease;
+}
+
+.stButton > button:hover {
+    background: var(--ego-red-hover);
+    border-color: var(--ego-red-hover);
+    color: white;
+}
+
+/* Inputs */
+/* Input & Widget Labels */
+[data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p,
+[data-testid="stWidgetLabel"] label,
+.stTextInput label,
+.stTextArea label,
+.stNumberInput label,
+.stSelectbox label,
+.stDateInput label {
+    color: #E4E4E7 !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.4px !important;
+    opacity: 1 !important;
+}
+.stTextInput input,
+.stTextArea textarea,
+.stNumberInput input,
+.stDateInput input {
+    background: var(--ego-surface);
+    color: white;
+    border: 1px solid var(--ego-border);
+    border-radius: 8px;
+}
+
+.stSelectbox div[data-baseweb="select"] {
+    background: var(--ego-surface);
+}
+
+/* Metrics */
+
+[data-testid="stMetric"] {
+    background: var(--ego-surface);
+    border: 1px solid var(--ego-border);
+    border-radius: 12px;
+    padding: 16px;
+}
+
+[data-testid="stMetricValue"] {
+    color: var(--ego-white);
+    font-weight: 900;
+}
+
+[data-testid="stMetricLabel"] {
+    color: var(--ego-muted);
+}
+
+/* Navigation */
+
+[data-testid="stSidebar"] [data-testid="stRadio"] label {
+    font-weight: 600;
+}
+
+/* Progress indicators */
+
+.stProgress > div > div > div > div {
+    background-color: var(--ego-red);
+}
+
+/* Hide Streamlit branding */
+
+#MainMenu {
+    visibility: hidden;
+}
+
+footer {
+    visibility: hidden;
+}
+
+/* =====================================
+   EGO RANK BADGES & WRAPPED UI
+===================================== */
+
+.ego-rank-box {
+    background: linear-gradient(145deg, #18181C 0%, #0F0F12 100%);
+    border: 1px solid #303036;
+    border-top: 3px solid var(--ego-red);
+    border-radius: 16px;
+    padding: 24px;
+    text-align: center;
+}
+
+.ego-rank-letter {
+    font-size: 64px;
+    font-weight: 950;
+    color: var(--ego-red);
+    line-height: 1;
+    letter-spacing: -2px;
+    text-shadow: 0 0 28px rgba(227, 38, 54, 0.45);
+}
+
+.ego-rank-label {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 2.5px;
+    color: var(--ego-muted);
+    text-transform: uppercase;
+    margin-bottom: 8px;
+}
+
+.ego-badge-pill {
+    display: inline-block;
+    background: rgba(227, 38, 54, 0.15);
+    color: #FF4D5E;
+    border: 1px solid rgba(227, 38, 54, 0.4);
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.wrapped-hero {
+    background: radial-gradient(circle at top right, #2B090D 0%, #121215 65%);
+    border: 1px solid #3D151A;
+    border-radius: 18px;
+    padding: 32px;
+    margin-bottom: 20px;
+}
