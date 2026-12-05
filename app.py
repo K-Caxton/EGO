@@ -1,10 +1,10 @@
-from datetime import date as dt_date
+from datetime import date as dt_date, datetime, timedelta, timezone
 from pathlib import Path
 import pandas as pd
 import streamlit as st
 
 from components.branding import render_branding, render_page_heading
-from core.authentication import render_auth_gate
+from core.authentication import clear_auth_session, render_auth_gate
 from core.database import get_supabase_client
 from core.ranking import (
     EgoMetrics,
@@ -96,12 +96,16 @@ skill_logs = supabase.table("skill_practice_logs").select("*").eq("user_id", use
 skill_artifacts = supabase.table("skill_artifacts").select("*").eq("user_id", user.id).execute().data or []
 skills_perf = compute_skills_performance(user_skills, skill_logs, skill_artifacts)
 
+# Deduct accumulated retraction penalties (clamped cleanly at 0.0 floor)
+retraction_penalty = float(profile.get("penalty_points") or 0.0)
+
 # Hard 0.0 Floor: any excess negative points beyond 0.0 are disregarded
 raw_total = (
     calculate_ego_score(current_metrics)
     + fit_perf["net_modifier"]
     + acad_perf["net_modifier"]
     + skills_perf["net_modifier"]
+    - retraction_penalty
 )
 monthly_score = round(max(0.0, raw_total), 2)
 monthly_rank, rank_desc = get_rank_from_score(monthly_score)
@@ -179,7 +183,7 @@ with st.sidebar:
 
     if st.button("SIGN OUT", width="stretch"):
         supabase.auth.sign_out()
-        st.session_state.user = None
+        clear_auth_session()
         st.rerun()
 
 # --- PERSISTENT HEADER ---
@@ -252,7 +256,7 @@ if page == "Command Center":
     st.write("")
     st.subheader("ACTIVE COMMITMENTS")
     st.caption(
-        "Read-only audit ledger across all departments. Commitments cannot be ticked here—they auto-verify only when 100% completed inside their respective dashboards."
+        "Immutable audit ledger across all departments. Completed, dishonoured, and overdue records cannot be deleted; abandoning an active commitment before its due date incurs a -1.0 PT penalty."
     )
 
     with st.form("new_commitment_form", clear_on_submit=True):
@@ -286,6 +290,7 @@ if page == "Command Center":
         st.info("No standards locked in yet. Add a commitment above or schedule deliverables inside Fitness, Academics, or Skills & Development.")
     else:
         today_dt = dt_date.today()
+        now_utc = datetime.now(timezone.utc)
         for item in commitments:
             dept_name = item["department_name"]
             due_str = item.get("due_date")
@@ -295,7 +300,16 @@ if page == "Command Center":
             ratio = float(item.get("completion_ratio") or 0.0)
             is_dishonoured = (not item["is_done"]) and (is_overdue or bool(failure_reason))
 
-            c1, c2, c3 = st.columns([0.74, 0.18, 0.08])
+            # 15-minute typo grace window applies only to unstarted manual commitments
+            created_raw = item.get("created_at")
+            within_grace = False
+            if created_raw and not item["is_done"] and not is_dishonoured and ratio == 0.0:
+                created_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                if created_dt.tzinfo is None:
+                    created_dt = created_dt.replace(tzinfo=timezone.utc)
+                within_grace = (now_utc - created_dt) <= timedelta(minutes=15)
+
+            c1, c2, c3 = st.columns([0.70, 0.18, 0.12])
             with c1:
                 st.checkbox(
                     f"**[{dept_name.upper()} 🔒]** — {item['title']}",
@@ -342,10 +356,30 @@ if page == "Command Center":
                     f"<div style='text-align:right; font-size:12px; font-weight:800; color:{color}; padding-top:6px;'>{status_text}</div>",
                     unsafe_allow_html=True,
                 )
+
             with c3:
-                if st.button("✕", key=f"del_{item['id']}", help="Delete commitment"):
-                    supabase.table("commitments").delete().eq("id", item["id"]).execute()
-                    st.rerun()
+                # 1. Permanent lock once Honoured, Dishonoured, or Past Due Date
+                if item["is_done"] or is_dishonoured or is_overdue:
+                    st.markdown(
+                        "<div style='text-align:center; font-size:12px; color:#52525B; padding-top:6px;' title='Immutable audit record — cannot be removed'>🔒</div>",
+                        unsafe_allow_html=True,
+                    )
+                # 2. Free delete only within 15 mins of creation (typo grace window)
+                elif within_grace:
+                    if st.button("✕", key=f"del_{item['id']}", help="Remove within 15-min grace window"):
+                        supabase.table("commitments").delete().eq("id", item["id"]).execute()
+                        st.rerun()
+                # 3. Prior to due date after grace window: Abandoning marks DISHONOURED + applies -1.0 PT penalty
+                else:
+                    if st.button("ABANDON", key=f"abn_{item['id']}", help="Abandon prior to due date (-1.0 PT penalty)"):
+                        supabase.table("commitments").update(
+                            {
+                                "failure_reason": "Abandoned prior to due date (-1.0 PT penalty).",
+                            }
+                        ).eq("id", item["id"]).execute()
+                        new_pen = retraction_penalty + 1.0
+                        supabase.table("profiles").update({"penalty_points": new_pen}).eq("id", user.id).execute()
+                        st.rerun()
 
 elif page == "Fitness":
     render_fitness_module(supabase, user, profile)
